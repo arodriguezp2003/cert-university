@@ -2,9 +2,9 @@ import type { Metadata } from "next";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "Certunivertity - Certificados Universitarios Verificables en Blockchain",
+  title: "Certunivertity - Verifiable University Certificates on Blockchain",
   description:
-    "Emite títulos digitales imposibles de falsificar usando Ethereum. Sistema de demostración para certificados universitarios verificables en blockchain.",
+    "Issue unforgeable digital degrees using Ethereum. Demonstration system for blockchain-verified university certificates.",
 };
 
 export default function RootLayout({
@@ -13,7 +13,7 @@ export default function RootLayout({
   children: React.ReactNode;
 }>) {
   return (
-    <html lang="es">
+    <html lang="en">
       <body className="antialiased">{children}</body>
     </html>
   );
