@@ -3,6 +3,8 @@
 import { useState, useEffect } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
+import { useMetaMask } from "@/hooks/useMetaMask";
+import { ethers } from "ethers";
 
 interface User {
   id: number;
@@ -15,6 +17,7 @@ interface User {
 
 export default function IssueCertificatePage() {
   const router = useRouter();
+  const metamask = useMetaMask();
   const [user, setUser] = useState<User | null>(null);
   const [loading, setLoading] = useState(true);
   const [issuing, setIssuing] = useState(false);
@@ -46,6 +49,30 @@ export default function IssueCertificatePage() {
     }
   }, [router]);
 
+  const handleConnectMetaMask = async () => {
+    try {
+      setError("");
+      const account = await metamask.connect();
+
+      if (!user) return;
+
+      // Check if connected wallet matches registered wallet
+      if (account.toLowerCase() !== user.walletAddress.toLowerCase()) {
+        setError(
+          `Wrong wallet connected. Please connect with ${user.walletAddress.slice(0, 6)}...${user.walletAddress.slice(-4)}`
+        );
+        return;
+      }
+
+      // Check if on Sepolia
+      if (metamask.chainId !== 11155111) {
+        await metamask.switchToSepolia();
+      }
+    } catch (err: any) {
+      setError(err.message || "Failed to connect MetaMask");
+    }
+  };
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!user) return;
@@ -55,24 +82,78 @@ export default function IssueCertificatePage() {
       return;
     }
 
+    // Check MetaMask connection
+    if (!metamask.isConnected) {
+      setError("Please connect your MetaMask wallet first");
+      return;
+    }
+
+    if (metamask.account?.toLowerCase() !== user.walletAddress.toLowerCase()) {
+      setError("Connected wallet does not match your registered wallet");
+      return;
+    }
+
+    if (metamask.chainId !== 11155111) {
+      setError("Please switch to Sepolia network");
+      return;
+    }
+
     setIssuing(true);
     setError("");
     setSuccess("");
 
     try {
-      const response = await fetch("/api/certificates/issue", {
+      // Step 1: Request certificate data from backend (generates certId, hashes, etc.)
+      const prepareResponse = await fetch("/api/certificates/prepare", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           universityId: user.id,
+          universityAddress: user.walletAddress,
           ...formData,
         }),
       });
 
-      const data = await response.json();
+      const prepareData = await prepareResponse.json();
 
-      if (!response.ok) {
-        throw new Error(data.error || "Failed to issue certificate");
+      if (!prepareResponse.ok) {
+        throw new Error(prepareData.error || "Failed to prepare certificate");
+      }
+
+      // Step 2: Get the typed data
+      const typedData = prepareData.typedData;
+
+      // Step 3: Request signature from MetaMask using EIP-712
+      setSuccess("Please sign the message in MetaMask...");
+
+      const signature = await metamask.provider!.send("eth_signTypedData_v4", [
+        user.walletAddress,
+        JSON.stringify(typedData),
+      ]);
+
+      // Step 4: Split signature into v, r, s
+      const sig = ethers.Signature.from(signature);
+
+      // Step 5: Send signed data to backend
+      setSuccess("Submitting to blockchain...");
+
+      const issueResponse = await fetch("/api/certificates/issue", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          certificateData: prepareData.certificateData,
+          signature: {
+            v: sig.v,
+            r: sig.r,
+            s: sig.s,
+          },
+        }),
+      });
+
+      const issueData = await issueResponse.json();
+
+      if (!issueResponse.ok) {
+        throw new Error(issueData.error || "Failed to issue certificate");
       }
 
       // Update user credits
@@ -81,7 +162,7 @@ export default function IssueCertificatePage() {
       localStorage.setItem("user", JSON.stringify(updatedUser));
 
       setSuccess(
-        `Certificate issued successfully! Certificate ID: ${data.certId.slice(0, 10)}... | TX: ${data.txHash.slice(0, 10)}...`
+        `✅ Certificate issued successfully! Certificate ID: ${issueData.certId.slice(0, 10)}... | TX: ${issueData.txHash.slice(0, 10)}...`
       );
 
       // Reset form
@@ -98,7 +179,11 @@ export default function IssueCertificatePage() {
         router.push("/dashboard/certificates");
       }, 3000);
     } catch (err: any) {
-      setError(err.message);
+      if (err.code === 4001) {
+        setError("Signature rejected by user");
+      } else {
+        setError(err.message || "Failed to issue certificate");
+      }
     } finally {
       setIssuing(false);
     }
@@ -144,8 +229,70 @@ export default function IssueCertificatePage() {
             ← Back to Dashboard
           </Link>
           <h2 className="text-3xl font-bold text-gray-900">Issue New Certificate</h2>
-          <p className="text-gray-600 mt-2">Create a blockchain-verified certificate for a student</p>
+          <p className="text-gray-600 mt-2">Create a blockchain-verified certificate with MetaMask signature</p>
         </div>
+
+        {/* MetaMask Connection */}
+        {!metamask.isInstalled && (
+          <div className="mb-6 bg-yellow-50 border border-yellow-200 rounded-lg p-4">
+            <p className="text-yellow-900">
+              🦊 <strong>MetaMask not detected.</strong> Please install{" "}
+              <a href="https://metamask.io" target="_blank" rel="noopener noreferrer" className="underline">
+                MetaMask
+              </a>{" "}
+              to continue.
+            </p>
+          </div>
+        )}
+
+        {metamask.isInstalled && !metamask.isConnected && (
+          <div className="mb-6 bg-blue-50 border border-blue-200 rounded-lg p-4">
+            <p className="text-blue-900 mb-3">
+              🦊 <strong>Connect your MetaMask wallet</strong> to sign the certificate issuance
+            </p>
+            <button
+              onClick={handleConnectMetaMask}
+              className="bg-blue-600 text-white px-4 py-2 rounded-lg hover:bg-blue-700 transition-colors"
+            >
+              Connect MetaMask
+            </button>
+          </div>
+        )}
+
+        {metamask.isConnected && metamask.chainId !== 11155111 && (
+          <div className="mb-6 bg-orange-50 border border-orange-200 rounded-lg p-4">
+            <p className="text-orange-900 mb-3">
+              ⚠️ <strong>Wrong network.</strong> Please switch to Sepolia Testnet
+            </p>
+            <button
+              onClick={metamask.switchToSepolia}
+              className="bg-orange-600 text-white px-4 py-2 rounded-lg hover:bg-orange-700 transition-colors"
+            >
+              Switch to Sepolia
+            </button>
+          </div>
+        )}
+
+        {metamask.isConnected && metamask.account?.toLowerCase() !== user.walletAddress.toLowerCase() && (
+          <div className="mb-6 bg-red-50 border border-red-200 rounded-lg p-4">
+            <p className="text-red-900">
+              ❌ <strong>Wrong wallet connected.</strong> Expected: {user.walletAddress.slice(0, 10)}...
+              {user.walletAddress.slice(-4)}
+            </p>
+          </div>
+        )}
+
+        {metamask.isConnected && metamask.chainId === 11155111 && (
+          <div className="mb-6 bg-green-50 border border-green-200 rounded-lg p-4 flex items-center gap-3">
+            <span className="text-2xl">✅</span>
+            <div>
+              <p className="text-green-900 font-semibold">MetaMask Connected</p>
+              <p className="text-green-700 text-sm">
+                {metamask.account?.slice(0, 6)}...{metamask.account?.slice(-4)} • Sepolia Network
+              </p>
+            </div>
+          </div>
+        )}
 
         {error && (
           <div className="mb-6 bg-red-50 border border-red-200 text-red-700 px-4 py-3 rounded-lg">
@@ -155,7 +302,7 @@ export default function IssueCertificatePage() {
 
         {success && (
           <div className="mb-6 bg-green-50 border border-green-200 text-green-700 px-4 py-3 rounded-lg">
-            ✅ {success}
+            {success}
           </div>
         )}
 
@@ -247,21 +394,22 @@ export default function IssueCertificatePage() {
 
             <div className="border-t pt-6">
               <div className="bg-blue-50 border border-blue-200 rounded-lg p-4 mb-6">
-                <h4 className="font-semibold text-blue-900 mb-2">📋 Summary:</h4>
+                <h4 className="font-semibold text-blue-900 mb-2">🔥 Gasless Meta-Transaction:</h4>
                 <ul className="text-sm text-blue-800 space-y-1">
                   <li>• Cost: <strong>1 CERTUNI token</strong></li>
                   <li>• Your balance after: <strong>{user.credits - 1} credits</strong></li>
                   <li>• Network: <strong>Sepolia Testnet</strong></li>
-                  <li>• You will NOT pay gas fees (gasless transaction)</li>
+                  <li>• MetaMask will ask you to <strong>sign</strong> (not send transaction)</li>
+                  <li>• You will NOT pay gas fees (we pay it for you)</li>
                 </ul>
               </div>
 
               <button
                 type="submit"
-                disabled={issuing || user.credits < 1}
+                disabled={issuing || user.credits < 1 || !metamask.isConnected || metamask.chainId !== 11155111}
                 className="w-full bg-primary-600 text-white py-3 px-4 rounded-lg font-semibold hover:bg-primary-700 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
               >
-                {issuing ? "Issuing Certificate..." : `Issue Certificate (1 Credit)`}
+                {issuing ? "Issuing Certificate..." : `Sign & Issue Certificate (1 Credit)`}
               </button>
 
               {user.credits < 1 && (

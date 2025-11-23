@@ -148,17 +148,19 @@ contract CertificateAuthority is Ownable {
         require(issueDate > 0, "CertificateAuthority: invalid issue date");
 
         // Construct the EIP-712 hash
+        // According to EIP-712, string and bytes types should be hashed
+        // This is done automatically by abi.encode for the typehash
         bytes32 structHash = keccak256(
             abi.encode(
                 CERTIFICATE_TYPEHASH,
                 certId,
                 university,
-                keccak256(bytes(certificateName)),
+                keccak256(bytes(certificateName)),  // EIP-712 requires hashing strings
                 personNameHash,
                 emailHash,
                 issueDate,
                 expirationDate,
-                keccak256(bytes(metadataURI))
+                keccak256(bytes(metadataURI))  // EIP-712 requires hashing strings
             )
         );
 

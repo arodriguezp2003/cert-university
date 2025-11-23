@@ -1,22 +1,32 @@
 import { NextRequest, NextResponse } from "next/server";
 import { query } from "@/lib/db";
-import { issueCertificate, hashString, burnTokensFromUniversity } from "@/lib/blockchain";
-import { ethers } from "ethers";
+import { issueCertificateWithSignature, burnTokensFromUniversity } from "@/lib/blockchain";
 
 export async function POST(request: NextRequest) {
   try {
     const body = await request.json();
-    const { universityId, studentName, studentEmail, certificateName, expirationDate, metadataURI } = body;
+    const { certificateData, signature } = body;
 
     // Validate input
-    if (!universityId || !studentName || !studentEmail || !certificateName) {
+    if (!certificateData || !signature) {
       return NextResponse.json(
-        { error: "Missing required fields" },
+        { error: "Missing certificate data or signature" },
         { status: 400 }
       );
     }
 
-    // Get university data
+    // Validate signature components
+    if (!signature.v || !signature.r || !signature.s) {
+      return NextResponse.json(
+        { error: "Invalid signature format" },
+        { status: 400 }
+      );
+    }
+
+    // Get university data from certificateData
+    const { universityId, studentName, studentEmail } = certificateData;
+
+    // Get university data from database
     const universityResult = await query(
       `SELECT id, name, wallet_address, credits
        FROM universities
@@ -41,38 +51,25 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    // Generate certificate ID (unique hash)
-    const timestamp = Math.floor(Date.now() / 1000);
-    const nonce = Math.floor(Math.random() * 1000000);
-    const certId = ethers.keccak256(
-      ethers.solidityPacked(
-        ["address", "string", "uint256", "uint256"],
-        [university.wallet_address, studentEmail.toLowerCase(), timestamp, nonce]
-      )
-    );
-
-    // Hash sensitive data
-    const personNameHash = hashString(studentName.trim());
-    const emailHash = hashString(studentEmail.toLowerCase().trim());
-
-    // Convert expiration date to timestamp (or 0 if not provided)
-    let expirationTimestamp = 0;
-    if (expirationDate) {
-      expirationTimestamp = Math.floor(new Date(expirationDate).getTime() / 1000);
-    }
-
     try {
-      // Issue certificate on blockchain
-      const txHash = await issueCertificate({
-        certId,
-        university: university.wallet_address,
-        certificateName,
-        personNameHash,
-        emailHash,
-        issueDate: timestamp,
-        expirationDate: expirationTimestamp,
-        metadataURI: metadataURI || "",
-      });
+      // Issue certificate on blockchain with signature (meta-transaction)
+      const txHash = await issueCertificateWithSignature(
+        {
+          certId: certificateData.certId,
+          university: certificateData.university,
+          certificateName: certificateData.certificateName,
+          personNameHash: certificateData.personNameHash,
+          emailHash: certificateData.emailHash,
+          issueDate: certificateData.issueDate,
+          expirationDate: certificateData.expirationDate,
+          metadataURI: certificateData.metadataURI,
+        },
+        {
+          v: signature.v,
+          r: signature.r,
+          s: signature.s,
+        }
+      );
 
       // Burn 1 token from university
       try {
@@ -99,16 +96,16 @@ export async function POST(request: NextRequest) {
           issue_date, expiration_date, metadata_uri, tx_hash, valid
         ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`,
         [
-          certId,
+          certificateData.certId,
           universityId,
           studentName,
           studentEmail,
-          certificateName,
-          personNameHash,
-          emailHash,
-          timestamp,
-          expirationTimestamp,
-          metadataURI || "",
+          certificateData.certificateName,
+          certificateData.personNameHash,
+          certificateData.emailHash,
+          certificateData.issueDate,
+          certificateData.expirationDate,
+          certificateData.metadataURI,
           txHash,
           true,
         ]
@@ -117,10 +114,10 @@ export async function POST(request: NextRequest) {
       return NextResponse.json(
         {
           success: true,
-          message: "Certificate issued successfully",
-          certId,
+          message: "Certificate issued successfully with meta-transaction",
+          certId: certificateData.certId,
           txHash,
-          issueDate: timestamp,
+          issueDate: certificateData.issueDate,
         },
         { status: 201 }
       );
